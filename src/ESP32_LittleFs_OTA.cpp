@@ -22,6 +22,9 @@
 
 #define FORMAT_LITTLEFS_IF_FAILED true//only need to format FS the first time
 
+uint32_t updateInterval=10000; // Update interval for OTA updates
+uint32_t lastUpdate=0; // Last update time for OTA updates
+
 uint16_t FileDataTest=0; // Test variable for file data
 
 WiFiManager wifiManager;  //start wifiManager
@@ -190,11 +193,15 @@ void setup()
 void loop() 
 {
   ArduinoOTA.handle();  //handles Over The Air updates
+  if(millis() - lastUpdate > updateInterval) {
+    lastUpdate = millis(); // Update the last update time
+    Serial.println("Updating...");
+  
   getFileData(); // Get the file data from the file system
   FileDataTest++;
   File myFile=LittleFS.open("/dataFile.txt",FILE_WRITE);
   myFile.write((byte *)&FileDataTest, sizeof(FileDataTest));
   myFile.close();
-
-  delay(2000); // Delay for 2 seconds
+  }
+  
 }
