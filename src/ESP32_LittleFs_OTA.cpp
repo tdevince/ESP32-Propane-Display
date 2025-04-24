@@ -1,5 +1,5 @@
 #include <Arduino.h>
-
+#include <Definitions.h> // Definitions header file
 #include <WiFiOTAHelper.h> // WiFi OTA Helper library
 
 
@@ -17,15 +17,7 @@
 
 #define FORMAT_LITTLEFS_IF_FAILED true//only need to format FS the first time
 
-uint32_t updateInterval=10000; // Update interval for OTA updates
-uint32_t lastUpdate=0; // Last update time for OTA updates
-
-uint16_t FileDataTest=0; // Test variable for file data
-
 WiFiManager wifiManager;  //start wifiManager
-
-String ESPHostName="ESP32_Wifimngr_Demo";
-
 
 void setup() 
 {
