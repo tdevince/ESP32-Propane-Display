@@ -1,4 +1,9 @@
+#include <Arduino.h>
 #include "WiFiOTAHelper.h"
+#include <Definitions.h>  
+#include <TimeFunc.h>
+
+extern WiFiManager wifiManager;  //start wifiManager
 
 /**
  * @brief start the LittleFS file system.  For first time, set FORMAT_LITTLEFS_IF_FAILED to true
@@ -14,36 +19,130 @@ void prepareLittleFS(bool formatIfFailed) {
 }
 
 /**
- * @brief Initializes the WiFi Connection, uses WiFiManager to handle connection
+ * @brief Initializes the WiFi Connection
  * 
  */
-void initWiFi(const String& hostName, WiFiManager& wifiManager) {
-    Serial.println("Booting");
-    WiFi.hostname(hostName.c_str());
-    WiFi.mode(WIFI_STA);
+void initWiFi()
+{
+  Serial.println("Booting");
+  WiFi.hostname(ESPHostName.c_str());
+  WiFi.mode(WIFI_STA);
 
-    wifiManager.setTimeout(120);
-    //wifiManager.resetSettings();  //For testing, reset credentials
- 
+//Read Refill values from Flash, if file does not exist, write 0,0 to file.
+  if(LittleFS.exists("/refill.txt"))
+  {
+    File myFile=LittleFS.open("/refill.txt",FILE_READ);
+    myFile.read((byte *)&RefillData, sizeof(RefillData));
+    myFile.close();
+  } else {
+    RefillData.RefillDay=01;
+    RefillData.RefillLevel=0;
+    RefillData.FillVol=0;
+    RefillData.RefillMon=01;
+    RefillData.RefillYear=2000;
+    File myFile=LittleFS.open("/refill.txt",FILE_WRITE);
+    myFile.write((byte *)&RefillData, sizeof(RefillData));
+    myFile.close();
+  }
+
+  //Read mqtt values from Flash, if the file does not exist, write blank to file
+  if(LittleFS.exists("/MQTT.txt"))
+  {
+    File myFile=LittleFS.open("/MQTT.txt",FILE_READ);
+    myFile.read((byte *)&MQTTData, sizeof(MQTTData));
+    myFile.close();
+  } else {
+    strcpy(MQTTData.MQTTserver,"192.168.0.222");
+    strcpy(MQTTData.MQTTport,"1883");
+    strcpy(MQTTData.MQTTuser,"mqtt_username");
+    strcpy(MQTTData.MQTTpass,"mqtt_password");
+    File myFile=LittleFS.open("/MQTT.txt",FILE_WRITE);
+    myFile.write((byte *)&MQTTData, sizeof(MQTTData));
+    myFile.close();
+   }
+
+  wifiManager.setTimeout(120);
+  //wifiManager.resetSettings();  //For testing, reset credentials
+
+  // Define a text box, 10 characters maximum for alarm setpoints
+  String RefillDate=formatDate(RefillData.RefillDay, RefillData.RefillMon, RefillData.RefillYear);
+  WiFiManagerParameter RefillDateBox("ReFillDate_textbox", "Date of Last Refill",RefillDate.c_str(),11);
+  WiFiManagerParameter RefillVolhBox("RefillVol_textbox", "Volumne refilled (gal)",String(RefillData.FillVol).c_str(),4);
+  WiFiManagerParameter RefillLevelBox("RefillLevel_textbox", "Level after Refill (%)",String(RefillData.RefillLevel).c_str(),4);
+  //Define text box for mqqt server, port, user name, password
+  WiFiManagerParameter mqtt_serverBox("server", "HA server IP Address", MQTTData.MQTTserver, 40);
+  WiFiManagerParameter mqtt_portBox("port", "mqtt port", MQTTData.MQTTport, 6);
+  WiFiManagerParameter mqtt_usernameBox("HAusername", "HA username (39char max)", MQTTData.MQTTuser, 40);
+  WiFiManagerParameter mqtt_passwordBox("HApassword","HA password (28char max)",MQTTData.MQTTpass,29);
+
+  // Add custom parameter
+  wifiManager.addParameter(&RefillDateBox);
+  wifiManager.addParameter(&RefillVolhBox);
+  wifiManager.addParameter(&RefillLevelBox);
+  wifiManager.addParameter(&mqtt_serverBox);
+  wifiManager.addParameter(&mqtt_portBox);
+  wifiManager.addParameter(&mqtt_usernameBox);
+  wifiManager.addParameter(&mqtt_passwordBox);
+
 
   // Automatically connect using saved credentials,
-  // if connection fails, it starts an access point with the specified name ( "hostName"),
+  // if connection fails, it starts an access point with the specified name ( "Salt Monitor"),
   // if empty will auto generate SSID, if password is blank it will be anonymous AP (wm.autoConnect())
   // then goes into a blocking loop awaiting configuration and will return success result
+ 
+  bool res;
+  // res = wifiManager.autoConnect(); // auto generated AP name from chipid
+  res = wifiManager.autoConnect("Propane Display"); // anonymous ap
+  //res = wifiManager.autoConnect("Feed Monitor"); // anonymous ap
+  
 
-    // Automatically connect using saved credentials
-    bool res;
-    // res = wifiManager.autoConnect(); // auto generated AP name from chipid
-    res = wifiManager.autoConnect(hostName.c_str()); // anonymous ap
+  //res = wifiManager.autoConnect("Salt Monitor","password"); // password protected ap
 
-    //res = wifiManager.autoConnect("ESP32 Demo","password"); // password protected ap
+if(!res) 
+{
+  Serial.println("Failed to connect");
+  ESP.restart();
+} else 
+{
+  //if you get here you have connected to the WiFi    
+  WiFiExits=true;
+  LastWifiConnect=millis();
+  Serial.println("connected... :)");
+}   
+//if any refill values have changed, update file.
+if((String(RefillDateBox.getValue()) != RefillDate)||(String(RefillVolhBox.getValue())!=String(RefillData.FillVol))||(String(RefillLevelBox.getValue()) !=String(RefillData.RefillLevel)))
+{
+  RefillData.RefillDay=String(RefillDateBox.getValue()).substring(3,5).toInt();
+  RefillData.RefillMon=String(RefillDateBox.getValue()).substring(0,2).toInt();
+  RefillData.RefillYear=String(RefillDateBox.getValue()).substring(6,10).toInt();
+  RefillData.FillVol=String(RefillVolhBox.getValue()).toInt();
+  RefillData.RefillLevel=String(RefillLevelBox.getValue()).toInt();
+  File myFile=LittleFS.open("/refill.txt",FILE_WRITE);
+  myFile.write((byte *)&RefillData, sizeof(RefillData));
+  myFile.close();
+}
 
-    if (!res) {
-        Serial.println("Failed to connect");
-        ESP.restart();
-    } else {
-        Serial.println("Connected... :)");
+//if MQTT data has changed, update file:
+  if((mqtt_serverBox.getValue()!=MQTTData.MQTTserver)||(mqtt_portBox.getValue()!=MQTTData.MQTTport)||
+    (mqtt_usernameBox.getValue()!=MQTTData.MQTTuser)||(mqtt_passwordBox.getValue()!=MQTTData.MQTTpass))
+    {
+    strcpy(MQTTData.MQTTserver,mqtt_serverBox.getValue());
+    strcpy(MQTTData.MQTTport,mqtt_portBox.getValue());
+    strcpy(MQTTData.MQTTuser,mqtt_usernameBox.getValue());
+    strcpy(MQTTData.MQTTpass,mqtt_passwordBox.getValue());
+    File myFile=LittleFS.open("/MQTT.txt",FILE_WRITE);
+    myFile.write((byte *)&MQTTData, sizeof(MQTTData));
+    myFile.close();
     }
+   return;
+
+/*
+  while (WiFi.waitForConnectResult() != WL_CONNECTED) {
+    Serial.println("Connection Failed! Rebooting...");
+    delay(5000);
+    ESP.restart();
+  }
+*/
 }
 
 /**
