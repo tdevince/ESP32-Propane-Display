@@ -44,6 +44,16 @@ void initWiFi()
     myFile.write((byte *)&RefillData, sizeof(RefillData));
     myFile.close();
   }
+/*
+    RefillData.RefillDay = 9;
+    RefillData.RefillLevel=87;
+    RefillData.FillVol=330;
+    RefillData.RefillMon=6;
+    RefillData.RefillYear=2026;
+    File myFile=LittleFS.open("/refill.txt",FILE_WRITE);
+    myFile.write((byte *)&RefillData, sizeof(RefillData));
+    myFile.close();
+ */   
 
   //Read mqtt values from Flash, if the file does not exist, write blank to file
   if(LittleFS.exists("/MQTT.txt"))

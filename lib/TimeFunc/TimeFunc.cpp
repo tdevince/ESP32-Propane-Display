@@ -73,4 +73,87 @@ void UpdateTime() {
     char dateStr[11];
     sprintf(dateStr, "%02d/%02d/%04d", month, day, year);
     return String(dateStr);
+  
   }
+
+// ------------------------------------------------------------
+// Returns true when the current time is hh:00 or hh:30,
+// EXCEPT 00:00 which is intentionally skipped.
+// ------------------------------------------------------------
+bool IsHalfHourSampleTime()
+{
+    int hr  = timeClient.getHours();
+    int min = timeClient.getMinutes();
+
+    if (hr == 0 && min == 0)
+        return false;   // skip midnight
+
+    return (min == 0 || min == 30);
+}
+
+// ------------------------------------------------------------
+// Returns true only ONCE per hh:00 or hh:30 event.
+// Uses BattSampleArmed + LastMinuteChecked from Definitions.cpp
+// ------------------------------------------------------------
+bool ShouldSampleNow()
+{
+    int min = timeClient.getMinutes();
+
+    // If minute changed, re-arm the sample flag
+    if (min != LastMinuteChecked)
+    {
+        BattSampleArmed = true;
+        LastMinuteChecked = min;
+    }
+
+    // Only fire once per event
+    if (BattSampleArmed && IsHalfHourSampleTime())
+    {
+        BattSampleArmed = false;   // consume the event
+        return true;
+    }
+
+    return false;
+}
+
+// ------------------------------------------------------------
+// Optional explicit re-arm (not usually needed)
+// ------------------------------------------------------------
+void ArmNextSample()
+{
+    BattSampleArmed = true;
+}
+
+#include "TimeFunc.h"
+#include "Definitions.h"
+
+// ------------------------------------------------------------
+// Returns "mm/dd/yy" in outDate8 (must be char[9])
+// ------------------------------------------------------------
+void GetDateString(char* outDate8)
+{
+    time_t epoch = timeClient.getEpochTime();
+    struct tm* ptm = localtime(&epoch);
+
+    uint16_t year  = ptm->tm_year + 1900;
+    uint8_t  month = ptm->tm_mon + 1;
+    uint8_t  day   = ptm->tm_mday;
+
+    sprintf(outDate8, "%02d/%02d/%02d", month, day, year % 100);
+}
+
+// ------------------------------------------------------------
+// Returns "hh:mm" in outTime6 (must be char[6])
+// ------------------------------------------------------------
+void GetTimeString(char* outTime6)
+{
+    time_t epoch = timeClient.getEpochTime();
+    struct tm* ptm = localtime(&epoch);
+
+    uint8_t hour   = ptm->tm_hour;
+    uint8_t minute = ptm->tm_min;
+
+    sprintf(outTime6, "%02d:%02d", hour, minute);
+}
+
+

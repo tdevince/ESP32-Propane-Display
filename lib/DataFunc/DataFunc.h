@@ -2,16 +2,20 @@
 #define DATAFUNC_H
 #include <Arduino.h>
 #include <WebServer.h>
+#include <FS.h>
+#include <LittleFS.h>
 
 extern WebServer myServer;
 
 void SetLastRefill();
-void TrendLineDay(uint16_t numDays);
-void TrendLineQHr(uint16_t numhrs);
 float TrendAnalysis();
 void updateLevelData();
-void updateDayData();
 void handleGetData();
 void handleLevelRequest();
+void ReadLevelData();
+// Convert raw ADC count to volts using BattConv
+float ConvertBattCountToVolts(uint32_t adcCount);
+void handleGetBattData();
+
 
 #endif // DATAFUNC_H

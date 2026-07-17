@@ -74,16 +74,11 @@ void setup()
   timeClient.update();
 
 /**********WiFi Server Begin *****/
-/*
-  myServer.on("/LEVEL", handle_Level);
-  myServer.on("/CAL",handle_Cal);
-*/  
   myServer.on("/get_data", HTTP_GET, handleGetData);
   myServer.on("/LEVEL", HTTP_GET, handleLevelRequest);
+  myServer.on("/BattData", HTTP_GET, handleGetBattData);
   myServer.begin();
   Serial.println("Server started");
-
-
 
 /**********MQATT Client Begin */
 String tport=MQTTData.MQTTport;
@@ -91,24 +86,15 @@ mqtt_port=tport.toInt();
 client.setServer(MQTTData.MQTTserver, mqtt_port);
 //client.setCallback(callback);
 
-//initialize data arrays to 0
-memset(QHrArray,0,sizeof(QHrArray));
-memset(DayArray,0,sizeof(DayArray));
-
 tft.init();
 Serial.println("tft init");
-tft.setRotation(1);
+tft.setRotation(3);
 tft.fillScreen(TFT_BLACK);
-
-/*
-    //For testing, the following procedures loads test data into the QHr and Day arrays
-    TestQHrData();
-    TestDayData();
-*/
-
 
 pinMode(DisplayPin,INPUT_PULLUP); //Pin to cycle display
 attachInterrupt(digitalPinToInterrupt(DisplayPin),DetectCycle,FALLING);
+
+ReadLevelData(); //read level data from file system
   
 }
 
@@ -173,7 +159,7 @@ if((timeClient.getHours()<1) && (millis()>10800000)){ESP.restart();} //Each midn
    }
 
    
-  if (PlotType > PlotDay){PlotType = PlotGauge;}//if the plot type is out of range, reset it
+  if (PlotType > Plot100Day){PlotType = PlotGauge;}//if the plot type is out of range, reset it
   if (OldPlotType != PlotType) //if we have a new Plottype, update the display appropriately.
   {
     FirstDraw=true;  //if we're changing plot types, need to set FirstDraw to true
@@ -185,5 +171,51 @@ if((timeClient.getHours()<1) && (millis()>10800000)){ESP.restart();} //Each midn
     if(millis()-BounceTime > bounceinterval){CycleDisplay=true;}
   }
 
+  static uint32_t lastSlotMillis[numSlots] = {0}; // Track when each slot was triggered
+
+  time_t epochTime = timeClient.getEpochTime();
+  struct tm *ptm = localtime((time_t *)&epochTime);
+  int hour = ptm->tm_hour;
+  int minute = ptm->tm_min;
   
+// Check each slot
+  for (uint8_t i = 0; i < numSlots; i++) 
+  {
+    if (hour == slotTimes[i].hour && minute == slotTimes[i].minute) 
+    {
+      // Slot time matched
+      if (UpdateFlag) {
+        updateLevelData(); // Will set UpdateFlag = false if successful
+      }
+      lastSlotMillis[i] = millis(); // Record when this slot was triggered
+    } else {
+        // Check if it's been more than an hour since this slot
+        if (millis() - lastSlotMillis[i] > 3600000UL) {
+          UpdateFlag = true; // Rearm after 1 hour
+        }
+    }
+  }
+
+    if (ShouldSampleNow())
+    {
+        uint32_t raw = LevelData.BattCount;
+        float volts = ConvertBattCountToVolts(raw);
+
+        // Format strings
+        char dateStr[9];
+        char timeStr[6];
+
+        GetDateString(dateStr);
+        GetTimeString(timeStr);
+
+        if (BattLogIndex < NUM_BATT_SAMPLES_PER_DAY)
+        {
+            strcpy(BattLog[BattLogIndex].Date, dateStr);
+            strcpy(BattLog[BattLogIndex].Time, timeStr);
+            BattLog[BattLogIndex].Voltage = volts;
+            BattLogIndex = (BattLogIndex + 1) % NUM_BATT_SAMPLES_PER_DAY;
+
+        }
+    }
 }
+

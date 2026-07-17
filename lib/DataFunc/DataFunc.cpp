@@ -4,6 +4,9 @@
 #include <GraphFunc.h>
 #include <WebServer.h>
 #include <WiFi.h>
+#include <NTPClient.h>
+
+extern NTPClient timeClient;       //Initialize timeClient
 
 
 /**
@@ -12,107 +15,39 @@
  */
 void SetLastRefill()
 {
-  /*
-  time_t t = now();
-  RefillData.RefillDay=day(t);
-  RefillData.RefillMon=month(t);
-  RefillData.RefillYear=year(t);
-  RefillData.FillVol=(LevelData.Level-QHrArray[QHrIndex-3]) * 10;
-  RefillData.RefillLevel=LevelData.Level;
-  RefillTimeString = String(RefillData.RefillMon)+"/"+String(RefillData.RefillDay)+"/"+String(RefillData.RefillYear);
-  RefillVolString=String(RefillData.FillVol)+" gal";
+    time_t epochTime = timeClient.getEpochTime();
+    struct tm *ptm = localtime((time_t *)&epochTime); // Local time already adjusted
 
-  
-  // Enter code here to send ReFillData structure to EEPROM
-  AT24C32.put(eepromAdd,RefillData.RefillMon); AT24C32.put(eepromAdd+2,RefillData.RefillDay); AT24C32.put(eepromAdd+4,RefillData.RefillYear); 
-  AT24C32.put(eepromAdd+6,RefillData.RefillLevel);  AT24C32.put(eepromAdd+8,RefillData.FillVol);
-  */
-}
+    RefillData.RefillDay   = ptm->tm_mday;
+    RefillData.RefillMon   = ptm->tm_mon + 1;
+    RefillData.RefillYear  = ptm->tm_year + 1900;
+    RefillData.RefillLevel = LevelData.Level;
 
-/**
- * @brief perform a trendline for the DayArray data and store intercept and slope
- * values in global variables
- * 
- * @param numDays is the number of previous days to evaluate 
- */
-void TrendLineDay(uint16_t numDays)
-{
-  float xbar=0.;
-  float ybar=0.;
-  float SSxx=0.;
-  float SSxy=0.;
-
-
-  //calculate average x and y values
-  for (int i=(DayIndex-(numDays-1)); i<=DayIndex; i++)
-  {
-    if(i<DaysMax-1) // Check to make sure data is same or reducing if "i" is not the last datapoint
-    {
-      if(float(DayArray[i+1])-float(DayArray[i]) > 3.){return;} //the next datapoint is greater than this by more than 3% (thus a refill, so do not recalculate)
+    // Calculate yesterday's index
+    uint16_t yesterdayIndex;
+    if (DayofYear > 1) {
+        yesterdayIndex = DayofYear - 2;
+    } else {
+        int year = ptm->tm_year + 1900;
+        bool isLeapYear = (year % 4 == 0 && year % 100 != 0) || (year % 400 == 0);
+        yesterdayIndex = isLeapYear ? 365 : 364;
     }
-    xbar=xbar + float(i);
-    ybar=ybar+float(DayArray[i]);
-  }
-  xbar=xbar/float(numDays);
-  ybar=ybar/float(numDays);
-  //go through again and calculate the SSxx and SSxy values
-  for (int i=(DayIndex-(numDays-1)); i<=DayIndex; i++)
-  {
-    SSxx = SSxx + sq(float(i) - xbar);
-    SSxy = SSxy + (float(i)-xbar) * (float(DayArray[i])-ybar);
-  }
-  bLR30=SSxy/SSxx;
-}
 
-/**
- * @brief returns the intercept and slope of trendline of QHr data and
- * stores the data in global trendline variables.
- * 
- * @param numhrs is the number of previous hours to perform trendline evaluation for
- * options are 12, 24, 48 and 120 hours (1/2, 1, 2 and 5 days)
- */
-void TrendLineQHr(uint16_t numhrs)
-{
-  float xbar=0.;
-  float ybar=0.;
-  float SSxx=0.;
-  float SSxy=0.;
+    // Use slot 0 (0:15) for previous level
+    uint16_t previousLevel = YearlyData[yesterdayIndex][0];
+    uint16_t currentLevel  = LevelData.Level;
 
-  //calculate average x and y values
-  for (int i=(QHrIndex-(numhrs*4-1)); i<=QHrIndex; i++)
-  {
-    if(i < QHMax-1) // Check to make sure data is same or reducing if "i" is not the last datapoint
-    {
-      if(float(QHrArray[i+1])-float(QHrArray[i]) > 3.){return;} //the next datapoint is greater than this by more than 3% (thus a refill, so do not recalculate)
+    // Compute fill volume in gallons
+    int16_t levelChange = currentLevel - previousLevel;
+    RefillData.FillVol = (levelChange > 0) ? levelChange * 10 : 0;
+
+    // Write to flash
+    File file = LittleFS.open("/Refill.txt", FILE_WRITE);
+    if (file) {
+        file.write((byte *)&RefillData, sizeof(RefillData));
+        file.close();
     }
-    xbar=xbar + float(i);
-    ybar=ybar+float(QHrArray[i]);
-  }
-  xbar=xbar/(float(numhrs)*4.);
-  ybar=ybar/(float(numhrs)*4.);
-  //go through again and calculate the SSxx and SSxy values
-
-  for (int i=(QHrIndex-(numhrs*4-1)); i<=QHrIndex; i++)
-  {
-    SSxx = SSxx + sq(float(i) - xbar);
-    SSxy = SSxy + (float(i)-xbar) * (float(QHrArray[i])-ybar);
-  }
-  //Calculate  slope for trendlines
-  switch (numhrs)
-  {
-  case 12:
-    bLR12=SSxy/SSxx;
-    break;
-  case 24:
-    bLR24=SSxy/SSxx;
-    break;
-  case 48:
-    bLR48=SSxy/SSxx;
-   break;
-  case 120:
-    bLR120=SSxy/SSxx;
-    break;
-  }
+ 
 }
 
 /**
@@ -120,148 +55,131 @@ void TrendLineQHr(uint16_t numhrs)
  * 
  * @return uint16_t number of days to 20%, set to 101 days or less.
  */
-float TrendAnalysis()
-{
-  float QHr12=15000.;
-  float QHr24=15000.;
-  float QHr48=15000.;
-  float QHr120=15000.;
-  float Day30=999.;
-  float TrendResult=101;
-  float TrendQR=TrendResult*96.;
+float TrendAnalysis() {
+  
+    // Prepare 8 data points: slots 0–3 for today and yesterday
+    if (DayofYear < 1 || DayofYear > 366) return 101.0f; // Invalid DayofYear
+    uint16_t todayIndex = DayofYear - 1;
+    uint16_t yesterdayIndex;
 
-  if(QHrIndex >= 12*4-1){TrendLineQHr(12);}
-  if(QHrIndex >= 24*4-1){TrendLineQHr(24);}
-  if(QHrIndex >= 48*4-1){TrendLineQHr(48);}
-  if(QHrIndex == 120*4-1){TrendLineQHr(120);}
-  if(DayIndex>=30-1){TrendLineDay(30);}
+    time_t epochTime = timeClient.getEpochTime();
+    struct tm *ptm = localtime((time_t *)&epochTime);
+    int year = ptm->tm_year + 1900;
+    bool isLeapYear = (year % 4 == 0 && year % 100 != 0) || (year % 400 == 0);
 
-  if(bLR12<0) //if trend slope is decreasing determine time to 20%
-  {
-    QHr12=(20.-float(LevelData.Level))/bLR12;
-  }
-  if(bLR24<0) //if trend slope is decreasing determine time to 20%
-  {
-    QHr24=(20.-float(LevelData.Level))/bLR24;
-  }
-  if(bLR48<0) //if trend slope is decreasing determine time to 20%
-  {
-    QHr48=(20.-float(LevelData.Level))/bLR48;
-  }
-  if(bLR120<0) //if trend slope is decreasing determine time to 20%
-  {
-    QHr120=(20.-float(LevelData.Level))/bLR120;
-  }
-  if(bLR30<0) //if trend slope is decreasing determine time to 20%
-  {
-    Day30=(20.-float(LevelData.Level))/bLR30;
-  }
+    yesterdayIndex = (DayofYear > 1) ? DayofYear - 2 : (isLeapYear ? 365 : 364);
 
-  if(QHr12 < TrendQR){TrendQR=QHr12;}
-  if(QHr24 < TrendQR){TrendQR=QHr24;}
-  if(QHr48 < TrendQR){TrendQR=QHr48;}
-  if(QHr120 < TrendQR){TrendQR=QHr120;}
-  TrendResult=TrendQR/96.;
-  if(Day30 < TrendResult){TrendResult=Day30;}
+    float x[8], y[8];
+    uint8_t count = 0;
 
-  return TrendResult;
+    // Assign time indices: 0 to 7 (older to newer)
+    for (uint8_t i = 0; i < 4; i++) 
+      {
+          if (YearlyData[yesterdayIndex][i] > 0) {
+              x[count] = count;
+              y[count] = YearlyData[yesterdayIndex][i];
+              count++;
+          }
+      }
+    for (uint8_t i = 0; i < 4; i++) 
+      {
+          if (YearlyData[todayIndex][i] > 0) {
+              x[count] = count;
+              y[count] = YearlyData[todayIndex][i];
+              count++;
+          }
+      }
+
+    if (count < 2) return 101.0f; // Not enough data for trend
+
+    // Least squares fit: y = mx + b
+    float sumX = 0, sumY = 0, sumXY = 0, sumXX = 0;
+    for (uint8_t i = 0; i < count; i++) {
+        sumX += x[i];
+        sumY += y[i];
+        sumXY += x[i] * y[i];
+        sumXX += x[i] * x[i];
+    }
+
+    float slope = (count * sumXY - sumX * sumY) / (count * sumXX - sumX * sumX);
+    float intercept = (sumY - slope * sumX) / count;
+
+    // Predict when level will reach 20%
+    if (slope >= 0) return 101.0f; // No decline
+
+    float daysRemaining = (20.0f - intercept) / slope / 4.0f; // 4 slots per day
+
+   return (daysRemaining > 100.0f) ? 101.0f : daysRemaining;
+ 
 }
 
 /**
- * @brief When called, will update the QHrArray with the current leveldata.
+ * @brief When called, will update the YearlyData with the current leveldata.
  * if necessary will also call the SetLastRefill
  * 
  */
 void updateLevelData()
 {
-  if(QHrIndex==QHMax-1)
-  { //if we are at the end of the array, back all data up one space (overwrite old data)
-    if(QHrArray[QHrIndex] != 0) //last data space is not empty, reorder array before recording data
-    {
-      for (int i=1; i <= QHrIndex; i++)
-      {
-        QHrArray[i-1] = QHrArray[i];
-      }        
-    }
-    QHrArray[QHrIndex]=LevelData.Level; //record data into index location
-  } else 
-  {
-    //if QHrIndex =0 and Level>0, record data
-    if(QHrIndex==0)
-    {
-      if(QHrArray[QHrIndex]==0)
-      {//The first value of the array is empty so record withouth incrementing QHrIndex first
-        QHrArray[QHrIndex]=LevelData.Level;
-      } else
-      {// the first value has already been recorded so increment QHrIndex before recording data
-        QHrIndex++;
-        QHrArray[QHrIndex]=LevelData.Level;
+    // Determine which slot to update
+    int slot = -1;
 
-      }
-    } else
-    { //We are past the first data point, but less than the max index value, so increment and record
-      QHrIndex++;
-      QHrArray[QHrIndex]=LevelData.Level;
-    }
-  }
-  updatePlot();
-  //Check to see if we need to reset the Refill Time (only reset for greater than 3% change)
-  if(QHrIndex > 3) //only check if we have 4 data points or more
-  {
-    if(float(QHrArray[QHrIndex])-float(QHrArray[QHrIndex-3]) > 3.0){SetLastRefill();} //compare to the reading an hour ago, if increase by more than 3% setlastrefill
-  }
-}
+    time_t epochTime = timeClient.getEpochTime();
+    struct tm *ptm = localtime((time_t *)&epochTime); // Local time already adjusted
 
-/**
- * @brief Updates the daily data array with the current level data.
- * 
- * This function manages the DayArray by either appending new data or shifting
- * existing data to make room for new entries. It ensures that the array does not
- * exceed its maximum size (DaysMax) and maintains the order of data.
- * 
- * The function performs the following steps:
- * 1. If the array is full (DayIndex == DaysMax - 1):
- *    - If the last element is not empty, it shifts all elements one position to the left.
- *    - Records the current level data at the last position.
- * 2. If the array is not full:
- *    - If the first position is empty, it records the current level data without incrementing DayIndex.
- *    - If the first position is not empty, it increments DayIndex and records the current level data.
- *    - If DayIndex is greater than 0, it increments DayIndex and records the current level data.
- * 
- * After updating the array, the function calls updatePlot() to refresh the display.
- */
-void updateDayData()
-{
-  if(DayIndex==DaysMax-1) //if we are at the end of the array, back all data up one space (overwrite old data)
-  {
-    if(DayArray[DayIndex] != 0)
-    {//last data space is not empty, reorder array before recording data
-      for (int i=1; i <= DayIndex; i++)
-      {
-        DayArray[i-1] = DayArray[i];
-      }        
+    int hour = ptm->tm_hour;
+    int minute = ptm->tm_min;
+
+    // Use SlotTime structure to find matching slot
+    for (uint8_t i = 0; i < numSlots; i++) {
+        if (hour == slotTimes[i].hour && minute == slotTimes[i].minute) {
+            slot = slotTimes[i].slot;
+            break;
+        }
     }
-    DayArray[DayIndex]=LevelData.Level; //record data into index location
-  } else // We are not at the end of the array, check if we are at the first data point
-  {
-    if(DayIndex == 0)  //we are on the first position of the array
-    {  
-      if(DayArray[DayIndex]==0)  //first position is empty, record data without incrementing
-      {
-        DayArray[DayIndex]=LevelData.Level;
-      }
-      else  //first position is not empty, increase index and record
-      {
-        DayIndex++;
-        DayArray[DayIndex]=LevelData.Level;
-      }
-    } else //we are past the first data location, increment and record
+
+    // Update YearlyData if we're at a valid slot and DayofYear is in range
+    if (slot >= 0 && DayofYear >= 1 && DayofYear <= 366) 
     {
-      DayIndex++;
-      DayArray[DayIndex]=LevelData.Level;
+      YearlyData[DayofYear - 1][slot] = LevelData.Level;
+      File myFile=LittleFS.open("/Level.txt",FILE_WRITE);
+      myFile.write((byte *)&YearlyData, sizeof(YearlyData));
+      myFile.close();
+      UpdateFlag = false; // Reset the update flag after updating
     }
-  }
+
+ 
+  //Check to see if we need to reset the Refill Time (only reset for greater than 5% change)
+// 🔍 Refill logic with rollover and leap year awareness
+  uint16_t yesterdayIndex;
+
+  if (DayofYear > 1) 
+    {
+        yesterdayIndex = DayofYear - 2; // Normal case
+    } else {
+        // DayofYear == 1 → Jan 1 → wrap to Dec 31
+        // Check if current year is leap year
+        time_t epochTime = timeClient.getEpochTime();
+        struct tm *ptm = localtime((time_t *)&epochTime);
+        int year = ptm->tm_year + 1900;
+
+        bool isLeapYear = (year % 4 == 0 && year % 100 != 0) || (year % 400 == 0);
+        yesterdayIndex = isLeapYear ? 365 : 364;
+    }
+
+// Use slot 0 (00:15) for comparison
+  uint16_t previousLevel = YearlyData[yesterdayIndex][0];
+  uint16_t currentLevel = LevelData.Level;
+
+  if (previousLevel > 10) 
+  {
+      float increasePercent = ((float)(currentLevel - previousLevel) / previousLevel) * 100.0;
+
+      if (increasePercent > 5.0) {
+          SetLastRefill(); // ✅ Significant refill detected
+      }
+    }
   updatePlot();
+   
 }
 
 /**
@@ -278,16 +196,87 @@ void handleGetData() {
 
     // Process the data here (e.g., update state, trigger logic, etc.)
     myServer.send(200, "text/plain", "Data received");
+    updatePlot();
   } else {
     myServer.send(400, "text/plain", "Missing parameters");
   }
 }
 
-
+/**
+ * @brief Responds to /LEVEL requests with the current LevelData in plain text format.
+ * 
+ */
 void handleLevelRequest() {
   // Format response as plain text or JSON
   String response = "BattCount=" + String(LevelData.BattCount) +
                     "; Level=" + String(LevelData.Level) +"/r/n";
 
   myServer.send(200, "text/plain", response);
+}
+
+/**
+ * @brief Reads the Level data from the LittleFS file system into the YearlyData array.
+ * If the file does not exist, it initializes the array to zero and creates the file.
+ * 
+ */
+void ReadLevelData()
+{
+    if(LittleFS.exists("/Level.txt"))
+  {
+    File myFile=LittleFS.open("/Level.txt",FILE_READ);
+    myFile.read((byte *)&YearlyData, sizeof(YearlyData));
+    myFile.close();
+  } else {
+    memset(YearlyData, 0, sizeof(YearlyData));
+    File myFile=LittleFS.open("/Level.txt",FILE_WRITE);
+    myFile.write((byte *)&YearlyData, sizeof(YearlyData));
+    myFile.close();
+  }
+}
+
+float ConvertBattCountToVolts(uint32_t adcCount)
+{
+    return static_cast<float>(adcCount) * BatConv;
+}
+
+void handleGetBattData()
+{
+    String html = 
+        "<!DOCTYPE html><html><head>"
+        "<meta name='viewport' content='width=device-width, initial-scale=1.0'>"
+        "<style>"
+        "table { border-collapse: collapse; width: 100%; font-family: Arial; }"
+        "th, td { padding: 8px; text-align: center; border-bottom: 1px solid #ddd; }"
+        "tr:nth-child(even) { background-color: #f2f2f2; }"
+        "th { background-color: #4CAF50; color: white; }"
+        "</style>"
+        "</head><body>"
+        "<h2>Battery Voltage Log (Last 24 Hours)</h2>"
+        "<table>"
+        "<tr><th>Date</th><th>Time</th><th>Voltage (V)</th></tr>";
+
+    // Circular buffer: print newest → oldest
+    int index = BattLogIndex;
+
+    for (uint8_t i = 0; i < NUM_BATT_SAMPLES_PER_DAY; i++)
+    {
+        // Move backward through circular buffer
+        index = (index == 0) ? NUM_BATT_SAMPLES_PER_DAY - 1 : index - 1;
+
+        // Skip empty entries (Voltage == 0 means unused)
+        if (BattLog[index].Voltage <= 0.01f)
+            continue;
+
+        html += "<tr><td>";
+        html += BattLog[index].Date;
+        html += "</td><td>";
+        html += BattLog[index].Time;
+        html += "</td><td>";
+        html += String(BattLog[index].Voltage, 2);
+        html += "</td></tr>";
+    }
+
+    html += "</table></body></html>";
+
+    myServer.send(200, "text/html", html);
 }

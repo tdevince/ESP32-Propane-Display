@@ -4,10 +4,13 @@
 #include <Definitions.h> // Definitions header file
 #include <GraphFunc.h> // Graph functions header file
 #include <DataFunc.h> // Data functions header file
+#include<NTPClient.h> // NTP Client header file
 
 
 
 extern TFT_eSPI tft;       // Invoke custom library
+extern NTPClient timeClient;       //Initialize timeClient
+
 
 
 /**
@@ -369,7 +372,7 @@ void plotChart()
   //Horiz Ticks
   switch (PlotType)
   {
-  case PlotQH:
+  case Plot5Day:
     tickDiv=(grXMax-grXMin)/5;
     for (int i=0; i <= 5; i++)
     {
@@ -380,7 +383,7 @@ void plotChart()
     }
     break;
   
-    case PlotDay:
+    case Plot100Day:
     tickDiv=(grXMax-grXMin)/10;
     for (int i=1; i <= 10; i++)
     {
@@ -398,41 +401,60 @@ void plotChart()
 }
 
 /**
- * @brief plots the Level data on a daily basis for both the QHrArray or DayArray
+ * @brief plots the Level data on a daily basis from YearlyData array
  * 
  */
 void plotData()
 {
-  uint16_t X1pos=0;
-  uint16_t X2pos=0;
-  uint16_t Y1pos=0;
-  uint16_t Y2pos=0;
+  uint16_t X1pos = 0, X2pos = 0;
+  uint16_t Y1pos = 0, Y2pos = 0;
 
-  switch (PlotType)
-  {
-  case PlotQH:
-    if(QHrArray[1]==0){return;}  //exit if we don't have at least two points to print
-    for (int i=1; i<=QHrIndex; i++)
-    {
-      X1pos = map(i-1,0,QHMax-1,grXMin, grXMax);
-      X2pos = map(i,0,QHMax-1,grXMin, grXMax);
-      Y1pos = map(QHrArray[i-1],95,20,grYMin, grYMax);
-      Y2pos = map(QHrArray[i],95,20,grYMin, grYMax);
-      tft.drawLine(X1pos,Y1pos,X2pos,Y2pos,TFT_RED);
-    }
-    break;
-  
-  case PlotDay:
-    if(DayArray[1]==0){return;}  //exit if we don't have at least two points to print
-    for (int i=1; i<= DayIndex; i++)
-    {
-      X1pos = map(i-1,0,DaysMax-1,grXMin, grXMax);
-      X2pos = map(i,0,DaysMax-1,grXMin, grXMax);
-      Y1pos = map(DayArray[i-1],95,20,grYMin, grYMax);
-      Y2pos = map(DayArray[i],95,20,grYMin, grYMax);
-      tft.drawLine(X1pos,Y1pos,X2pos,Y2pos,TFT_RED);
-    }
-    break;
+  const uint8_t daysToPlot = (PlotType == Plot5Day) ? 5 : 100;
+  const uint8_t slotsPerDay = (PlotType == Plot5Day) ? 4 : 1;
+  const uint16_t totalPoints = daysToPlot * slotsPerDay;
+
+  uint16_t plotValues[100]; // Max needed: 100 points for 100-day chart
+
+  uint16_t dayIndex;
+  uint16_t plotIndex = 0;
+
+  // Extract data from YearlyData
+  for (uint8_t i = 0; i < daysToPlot; i++) {
+      if (DayofYear > i) {
+          dayIndex = DayofYear - 1 - i;
+      } else {
+          time_t epochTime = timeClient.getEpochTime();
+          struct tm *ptm = localtime((time_t *)&epochTime);
+          int year = ptm->tm_year + 1900;
+          bool isLeapYear = (year % 4 == 0 && year % 100 != 0) || (year % 400 == 0);
+          dayIndex = (isLeapYear ? 366 : 365) - (i - DayofYear + 1);
+      }
+
+      if (PlotType == Plot5Day) {
+          for (uint8_t slot = 0; slot < 4; slot++) {
+              plotValues[plotIndex++] = YearlyData[dayIndex][slot];
+          }
+      } else {
+          plotValues[plotIndex++] = YearlyData[dayIndex][0];
+      }
+  }
+
+  // Plot lines from right to left
+  for (uint16_t i = 0; i < totalPoints - 1; i++) {
+      uint16_t val1 = plotValues[i];
+      uint16_t val2 = plotValues[i + 1];
+
+      if (val1 == 0 || val2 == 0) continue; // Skip zero data
+
+      // Map X positions: latest data is far right
+      X1pos = map(i, 0, totalPoints - 1, grXMax, grXMin);
+      X2pos = map(i + 1, 0, totalPoints - 1, grXMax, grXMin);
+
+      // Map Y positions: level percent from 20 to 95
+      Y1pos = map(val1, 20, 95, grYMax, grYMin);
+      Y2pos = map(val2, 20, 95, grYMax, grYMin);
+
+      tft.drawLine(X1pos, Y1pos, X2pos, Y2pos, TFT_RED);
   }
 }
 
@@ -450,12 +472,12 @@ void updatePlot()
       analogMeter();
       FirstDraw=false;
       break;
-    case PlotQH:
+    case Plot5Day:
       plotChart();
       plotData();
       FirstDraw=false;
       break;
-    case PlotDay:
+    case Plot100Day:
       plotChart();
       plotData();
       FirstDraw=false;

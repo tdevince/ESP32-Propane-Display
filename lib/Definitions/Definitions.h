@@ -3,6 +3,7 @@
 
 #include <Arduino.h>
 #include <TFT_eSPI.h> // Hardware-specific library
+#include <stdint.h>
 
 extern uint32_t updateInterval; // Update interval for OTA updates
 extern uint32_t lastUpdate; // Last update time for OTA updates
@@ -24,18 +25,12 @@ extern const float BatConv;  //conversion factor ADC counts to volts
 extern const uint32_t bounceinterval; //interval to wait before rearming switch to avoid bouncing.
 
 constexpr uint8_t PlotGauge=1; // Plot the level gauge
-constexpr uint8_t  PlotQH=2; //Plot the QHr chart
-constexpr uint8_t PlotDay=3; //Plot the Day chart
-constexpr uint16_t QHMax=480;  // maximum number of quart hours in QHArray
-constexpr uint16_t DaysMax=100;  //maximum number of days in DayArray
+constexpr uint8_t  Plot5Day=2; //Plot the QHr chart
+constexpr uint8_t Plot100Day=3; //Plot the Day chart
 
 
-extern uint16_t YearlyData[][4]; //Array to hold daily data for a year, four times a day.
+extern uint16_t YearlyData[366][4]; //Array to hold daily data for a year, four times a day.
 extern uint16_t DayofYear; //Day of the year index
-extern uint32_t DayArray[DaysMax];//array to hold date and level for 100 days
-extern uint32_t QHrArray[QHMax]; //array to hold quarter hour readings, enough for 5 days
-extern uint16_t QHrIndex;  //Index for current Qhr array place
-extern uint16_t DayIndex;  //Index for current Day Array place
 extern uint8_t PlotType; //Variable to determine what to plot
 extern uint8_t OldPlotType; //variable to track a change in chart type
 extern uint16_t grXMax; //X max dimension of chart
@@ -48,14 +43,7 @@ extern float Daysto20; //number of days left to 20% fill.
 extern float OldDaysto20;
 extern uint32_t BounceTime; //time when switch was pressed, used to create timer to stop switch bounce.
 
-extern float bLR12;//trendline slope for 12hr data
-extern float bLR24;//trendline slope for 24hr data
-extern float bLR48;//trendline slope for 48hr data
-extern float bLR120;//trendline slope for 120hr data
-extern float bLR30;//trendline slope for 30day data
-
-extern bool QHAlarmFlag; //Set Flag to true to record next Qhr reading
-extern bool DayAlarmFlag; //Set Flag to true to record next Day reading
+extern bool UpdateFlag; //flag to allow updating YearlyLevelData
 extern bool FirstDraw; //flag to see if we need to redraw entire screen
 
 extern uint16_t osx, osy; // Saved x & y coords for analog meter needle
@@ -86,6 +74,22 @@ struct MQTT{
   char MQTTpass[29];
   char MQTTport[6];
 };
+
+
+struct SlotTime {
+  int hour;
+  int minute;
+  int slot;
+};
+
+const SlotTime slotTimes[] = {
+  {0, 15, 0},
+  {6, 0, 1},
+  {12, 5, 2},
+  {18, 0, 3}
+};
+
+const uint8_t numSlots = sizeof(slotTimes) / sizeof(SlotTime);
 
 extern DataStruct LevelData;
 extern DataStruct OldLevelData;
@@ -127,6 +131,34 @@ extern uint32_t LastMQTTConnect;      //Time we last had MQTT connection
 
 /*************Wifi Manager On Demand Variables */
 extern bool OnDemandFlag;   //if true turn on Config AP
+
+// --- Daily battery log configuration ---
+
+// Half-hour samples from 00:30 to 23:30, skipping 00:00 → 47 entries
+constexpr uint8_t NUM_BATT_SAMPLES_PER_DAY = 47;
+
+// One entry: date, time, voltage
+struct BattLogEntry
+{
+    char Date[9];   // "mm/dd/yy" + '\0'
+    char Time[6];   // "hh:mm"   + '\0'
+    float Voltage;  // dd.dd
+};
+
+// Array to hold one day's readings
+extern BattLogEntry BattLog[NUM_BATT_SAMPLES_PER_DAY];
+
+// Current index into BattLog (0..NUM_BATT_SAMPLES_PER_DAY-1)
+extern uint8_t BattLogIndex;
+
+// --- Sampling control ---
+
+// True when we are allowed to take a sample at hh:00 or hh:30 once
+extern bool BattSampleArmed;
+
+// Optional: last minute seen, to help with edge detection if you want it later
+extern int8_t LastMinuteChecked;
+
 
 
 #endif // DEFINITIONS_H
